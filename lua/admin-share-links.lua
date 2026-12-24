@@ -102,7 +102,9 @@ function _M.list_all()
                         if links and type(links) == "table" then
                             for _, link in ipairs(links) do
                                 if link.token == token then
-                                    local expires_at = link.created_at + link.exp_seconds
+                                    -- expires_at is written by generate()/update();
+                                    -- fall back for records stored before it existed.
+                                    local expires_at = link.expires_at or (link.created_at + link.exp_seconds)
                                     -- Get username from userid
                                     local username, err = keycloak.get_username_from_userid(decoded.userid)
                                     if not username then
@@ -199,15 +201,11 @@ function _M.delete_multiple()
                         local links = cjson.decode(links_list)
                         if type(links) == "table" then
                             local updated_links = {}
-                            local remaining_max_exp = 0
                             local token_found = false
 
                             for i, link in ipairs(links) do
                                 if link.token ~= token then
                                     table.insert(updated_links, link)
-                                    if link.exp_seconds > remaining_max_exp then
-                                        remaining_max_exp = link.exp_seconds
-                                    end
                                 else
                                     token_found = true
                                 end
@@ -216,8 +214,16 @@ function _M.delete_multiple()
                             if token_found then
                                 -- Update the links list in Redis
                                 if #updated_links > 0 then
+                                    local max_left = 0
+                                    local now = ngx.time()
+                                    for _, link in ipairs(updated_links) do
+                                        local expires = link.expires_at or (link.created_at + link.exp_seconds)
+                                        local left = expires - now
+                                        if left > max_left then max_left = left end
+                                    end
+                                    if max_left < 1 then max_left = 1 end
                                     local updated_links_json = cjson.encode(updated_links)
-                                    red:setex(share_key, remaining_max_exp, updated_links_json)
+                                    red:setex(share_key, max_left, updated_links_json)
                                 else
                                     red:del(share_key)
                                 end

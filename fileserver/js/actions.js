@@ -452,39 +452,51 @@ showListShareSection = function() {
     if (listSection) listSection.style.display = 'block';
 };
 
+// Convert a value + unit pair to minutes. Shared by create, edit and the
+// server-side cap of 525600 minutes (1 year).
+expireToMinutes = function(value, unit) {
+    if (unit === 'days') {
+        return value * 24 * 60; // 1 day = 1440 minutes
+    }
+    return value;
+};
+
+validateExpireMinutes = function(expireMinutes) {
+    if (isNaN(expireMinutes) || expireMinutes < 1) {
+        showToast('Please enter a valid expiration time', 'error');
+        return false;
+    }
+    const maxExpMinutes = 525600;
+    if (expireMinutes > maxExpMinutes) {
+        showToast('Expiration time cannot exceed 1 year (525600 minutes)', 'error');
+        return false;
+    }
+    return true;
+};
+
 createShareLink = function() {
     if (!currentShareFilePath) return;
-    
+
     let displayPath;
     try {
         displayPath = decodeURIComponent(currentShareFilePath);
     } catch (e) {
         displayPath = currentShareFilePath;
     }
-    
+
     const expireValue = parseInt(document.getElementById('shareExpireValue').value);
     const expireUnit = document.getElementById('shareExpireUnit').value;
-    
+
     if (isNaN(expireValue) || expireValue < 1) {
         showToast('Please enter a valid expiration time', 'error');
         return;
     }
-    
-    // Convert to minutes
-    let expireMinutes;
-    if (expireUnit === 'days') {
-        expireMinutes = expireValue * 24 * 60; // 1 day = 1440 minutes
-    } else {
-        expireMinutes = expireValue;
-    }
-    
-    // Validate maximum expiration time (1 year = 525600 minutes)
-    const maxExpMinutes = 525600;
-    if (expireMinutes > maxExpMinutes) {
-        showToast('Expiration time cannot exceed 1 year (525600 minutes)', 'error');
+
+    const expireMinutes = expireToMinutes(expireValue, expireUnit);
+    if (!validateExpireMinutes(expireMinutes)) {
         return;
     }
-    
+
     showToast(`Creating share link for "${displayPath}"...`, 'info');
     
     fetch('<URL_PREFIX>fileserver/gen-share-token', {
@@ -548,30 +560,79 @@ loadShareLinks = function(fullFilePath) {
     })
     .then(data => {
         container.innerHTML = '';
-        
+
         if (data.links && data.links.length > 0) {
             // Show all existing links
             data.links.forEach(link => {
                 const expireDate = new Date(link.expires_at * 1000);
                 const expireStr = expireDate.toLocaleString();
-                
+
                 const linkElement = document.createElement('div');
-                linkElement.style.cssText = 'display: flex; align-items: center; gap: 8px; padding: 10px; border-bottom: 1px solid #eee;';
+                linkElement.className = 'share-link-row';
+                linkElement.dataset.token = link.token;
                 linkElement.innerHTML = `
-                    <div style="flex:1; min-width: 0;">
-                        <div style="word-break: break-all; font-size: 12px; color: #666;">
-                            ${urlPrefix}share/${link.token}
+                    <div style="display: flex; align-items: center; gap: 8px; padding: 10px; border-bottom: 1px solid #eee;">
+                        <div style="flex:1; min-width: 0;">
+                            <div style="word-break: break-all; font-size: 12px; color: #666;">
+                                ${urlPrefix}share/${link.token}
+                            </div>
+                            <div class="share-expires-text" style="font-size: 11px; color: #999; margin-top: 4px;">
+                                Expires: ${expireStr}
+                            </div>
                         </div>
-                        <div style="font-size: 11px; color: #999; margin-top: 4px;">
-                            Expires: ${expireStr}
+                        <button class="share-editBtn" style="padding: 5px 10px; font-size: 12px; cursor: pointer; background: #2196F3; color: white; border: none; border-radius: 4px;">Edit</button>
+                        <button class="share-copyBtn" style="padding: 5px 10px; font-size: 12px; cursor: pointer; background: #4CAF50; color: white; border: none; border-radius: 4px;">Copy</button>
+                        <button class="share-deleteBtn" style="padding: 5px 10px; font-size: 12px; cursor: pointer; background: #f44336; color: white; border: none; border-radius: 4px;">Delete</button>
+                    </div>
+                    <div class="share-editPanel" style="display: none; padding: 10px; border-bottom: 1px solid #eee;">
+                        <div style="display: flex; align-items: center; gap: 8px;">
+                            <input type="number" class="share-edit-value" min="1" style="flex: 1; padding: 4px 8px;" aria-label="New expiration time">
+                            <select class="share-edit-unit" style="width: 100px; padding: 4px 8px;" aria-label="Expiration unit">
+                                <option value="minutes">Minutes</option>
+                                <option value="days">Days</option>
+                            </select>
+                            <button class="share-saveBtn" style="padding: 5px 10px; font-size: 12px; cursor: pointer; background: #2196F3; color: white; border: none; border-radius: 4px;">Save</button>
+                            <button class="share-cancelEditBtn" style="padding: 5px 10px; font-size: 12px; cursor: pointer; background: #9E9E9E; color: white; border: none; border-radius: 4px;">Cancel</button>
                         </div>
                     </div>
-                    <button class="share-copyBtn" data-token="${link.token}" style="padding: 5px 10px; font-size: 12px; cursor: pointer; background: #4CAF50; color: white; border: none; border-radius: 4px;">Copy</button>
-                    <button class="share-deleteBtn" data-token="${link.token}" style="padding: 5px 10px; font-size: 12px; cursor: pointer; background: #f44336; color: white; border: none; border-radius: 4px;">Delete</button>
                 `;
-                
+
                 container.appendChild(linkElement);
-                
+
+                const editPanel = linkElement.querySelector('.share-editPanel');
+                const editValueInput = linkElement.querySelector('.share-edit-value');
+                const editUnitSelect = linkElement.querySelector('.share-edit-unit');
+
+                // Pre-fill with the remaining time, rounded up to whole minutes.
+                // This is what the user is about to override, and it makes an
+                // accidental large change visible before saving.
+                const remainingMinutes = Math.max(1, Math.ceil((link.expires_at * 1000 - Date.now()) / 60000));
+                if (remainingMinutes % 1440 === 0) {
+                    editValueInput.value = remainingMinutes / 1440;
+                    editUnitSelect.value = 'days';
+                } else {
+                    editValueInput.value = remainingMinutes;
+                    editUnitSelect.value = 'minutes';
+                }
+
+                // Add edit button event listener
+                const editBtn = linkElement.querySelector('.share-editBtn');
+                editBtn.addEventListener('click', () => {
+                    editPanel.style.display = editPanel.style.display === 'none' ? 'block' : 'none';
+                });
+
+                // Add save button event listener
+                const saveBtn = linkElement.querySelector('.share-saveBtn');
+                saveBtn.addEventListener('click', () => {
+                    updateShareLink(fullFilePath, link.token, editValueInput.value, editUnitSelect.value);
+                });
+
+                // Add cancel button event listener
+                const cancelEditBtn = linkElement.querySelector('.share-cancelEditBtn');
+                cancelEditBtn.addEventListener('click', () => {
+                    editPanel.style.display = 'none';
+                });
+
                 // Add copy button event listener
                 const copyBtn = linkElement.querySelector('.share-copyBtn');
                 copyBtn.addEventListener('click', () => {
@@ -582,14 +643,14 @@ loadShareLinks = function(fullFilePath) {
                         showToast('Failed to copy link', 'error');
                     });
                 });
-                
+
                 // Add delete button event listener
                 const deleteBtn = linkElement.querySelector('.share-deleteBtn');
                 deleteBtn.addEventListener('click', () => {
                     deleteShareLink(fullFilePath, link.token);
                 });
             });
-            
+
             // Show list section and hide create section
             listSection.style.display = 'block';
             createSection.style.display = 'none';
@@ -603,6 +664,51 @@ loadShareLinks = function(fullFilePath) {
         container.innerHTML = `<div style="padding: 10px; color: #f44336;">Failed to load share links: ${error.message}</div>`;
         listSection.style.display = 'block';
         createSection.style.display = 'none';
+    });
+};
+
+// Change an existing share link's expiration. Measured from now, same cap as
+// creation (1 minute - 1 year).
+updateShareLink = function(fullFilePath, token, value, unit) {
+    const expireValue = parseInt(value, 10);
+    if (isNaN(expireValue) || expireValue < 1) {
+        showToast('Please enter a valid expiration time', 'error');
+        return;
+    }
+
+    const expireMinutes = expireToMinutes(expireValue, unit);
+    if (!validateExpireMinutes(expireMinutes)) {
+        return;
+    }
+
+    showToast('Updating expiration time...', 'info');
+
+    fetch('<URL_PREFIX>fileserver/gen-share-token', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: token, exp: expireMinutes })
+    })
+    .then(response => {
+        if (!response.ok) {
+            return response.text().then(text => {
+                let message = `HTTP error! status: ${response.status}`;
+                try {
+                    const parsed = JSON.parse(text);
+                    if (parsed.message) message = parsed.message;
+                } catch (e) {
+                    // keep the generic status message
+                }
+                throw new Error(message);
+            });
+        }
+        return response.json();
+    })
+    .then(data => {
+        showToast(data.message || 'Expiration updated', 'success');
+        loadShareLinks(fullFilePath);
+    })
+    .catch(error => {
+        showToast(`Failed to update expiration: ${error.message}`, 'error');
     });
 };
 

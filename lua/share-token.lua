@@ -36,6 +36,33 @@ local function encode_key(str)
     return resty_string.to_hex(str)
 end
 
+-- A link's expiry is absolute so it can be edited without rewriting created_at.
+-- Links stored before expires_at existed fall back to created_at + exp_seconds.
+local function link_expires_at(link)
+    if link.expires_at then
+        return link.expires_at
+    end
+    return link.created_at + link.exp_seconds
+end
+
+-- Seconds the forward key must live: until the last link in it expires.
+-- (setex needs a positive number; the keys are also pruned via the reverse
+-- lookups in list(), so a clamp of 1 is enough for an all-expired list.)
+local function max_remaining(links)
+    local now = ngx.time()
+    local max_left = 0
+    for _, link in ipairs(links) do
+        local left = link_expires_at(link) - now
+        if left > max_left then
+            max_left = left
+        end
+    end
+    if max_left < 1 then
+        max_left = 1
+    end
+    return max_left
+end
+
 function _M.generate()
     ngx.req.read_body()
     local body = ngx.req.get_body_data()
@@ -116,25 +143,18 @@ function _M.generate()
     end
     
     -- Add new link to list
+    local created_at = ngx.time()
     local new_link = {
         token = token,
-        created_at = ngx.time(),
-        exp_seconds = exp_seconds
+        created_at = created_at,
+        exp_seconds = exp_seconds,
+        expires_at = created_at + exp_seconds
     }
     table.insert(links, new_link)
-    
-    -- Calculate the maximum expiration time among all links
-    local max_exp = 0
-    for i, link in ipairs(links) do
-        if link.exp_seconds and link.exp_seconds > max_exp then
-            max_exp = link.exp_seconds
-        end
-    end
-    -- If no links have expiration time (shouldn't happen), use new link's expiration
-    if max_exp == 0 then
-        max_exp = exp_seconds
-    end
-    
+
+    -- How long the forward key must live: until the last link in it expires
+    local max_exp = max_remaining(links)
+
     local links_json = cjson.encode(links)
     local ok, err = red:setex(share_key, max_exp, links_json)
     if not ok then
@@ -206,7 +226,7 @@ function _M.list()
 
         -- Check if token still exists in reverse mapping
         if token_reverse_data and token_reverse_data ~= ngx.null then
-            local expire_timestamp = link.created_at + link.exp_seconds
+            local expire_timestamp = link_expires_at(link)
             table.insert(result, {
                 token = link.token,
                 created_at = link.created_at,
@@ -222,16 +242,9 @@ function _M.list()
 
     -- Update the links list if expired tokens were found
     if need_update then
-        local max_exp = 0
-        for i, link in ipairs(valid_links) do
-            if link.exp_seconds and link.exp_seconds > max_exp then
-                max_exp = link.exp_seconds
-            end
-        end
-
         if #valid_links > 0 then
             local valid_links_json = cjson.encode(valid_links)
-            red:setex(share_key, max_exp, valid_links_json)
+            red:setex(share_key, max_remaining(valid_links), valid_links_json)
             ngx.log(ngx.NOTICE, "Updated links list, removed " .. (#links - #valid_links) .. " expired tokens")
         else
             red:del(share_key)
@@ -297,20 +310,16 @@ function _M.delete()
         local links = cjson.decode(links_list)
         if type(links) == "table" then
             local updated_links = {}
-            local remaining_max_exp = 0
             for i, link in ipairs(links) do
                 if link.token ~= token then
                     table.insert(updated_links, link)
-                    if link.exp_seconds > remaining_max_exp then
-                        remaining_max_exp = link.exp_seconds
-                    end
                 end
             end
-            
+
             -- Update the links list in Redis
             if #updated_links > 0 then
                 local updated_links_json = cjson.encode(updated_links)
-                red:setex(share_key, remaining_max_exp, updated_links_json)
+                red:setex(share_key, max_remaining(updated_links), updated_links_json)
             else
                 red:del(share_key)
             end
@@ -323,6 +332,114 @@ function _M.delete()
     redis_conn.close(red)
 
     send_response(ngx.HTTP_OK, { message = "Token deleted successfully" })
+end
+
+-- Change an existing link's expiration. The new expiry is measured from now
+-- (not from created_at); the owner is the only one allowed to edit a link,
+-- matching delete().
+function _M.update()
+    ngx.req.read_body()
+    local body = ngx.req.get_body_data()
+    if not body then
+        return send_response(ngx.HTTP_BAD_REQUEST, { message = "Empty request body" })
+    end
+
+    local json_data, err = cjson.decode(body)
+    if not json_data then
+        return send_response(ngx.HTTP_BAD_REQUEST, { message = "Invalid JSON format: " .. (err or "unknown error") })
+    end
+
+    local token = json_data.token
+    if not token or type(token) ~= "string" then
+        return send_response(ngx.HTTP_BAD_REQUEST, { message = "Missing or invalid 'token' string" })
+    end
+
+    if not json_data.exp or type(json_data.exp) ~= "number" then
+        return send_response(ngx.HTTP_BAD_REQUEST, { message = "Missing or invalid 'exp' number" })
+    end
+
+    -- Same cap as creation: 1 minute to 1 year
+    local max_exp_minutes = 525600
+    if json_data.exp <= 0 or json_data.exp > max_exp_minutes then
+        return send_response(ngx.HTTP_BAD_REQUEST, { message = "Expiration time must be between 1 and " .. max_exp_minutes .. " minutes (1 year)" })
+    end
+
+    local headers = ngx.req.get_headers()
+    local userid = headers["X-USER"]
+    if not userid or userid == "" then
+        return send_response(ngx.HTTP_UNAUTHORIZED, { message = "User not authenticated" })
+    end
+
+    local red, err = redis_conn.get_conn()
+    if not red then
+        return send_response(ngx.HTTP_INTERNAL_SERVER_ERROR, { message = "Failed to connect to Redis: " .. (err or "unknown error") })
+    end
+
+    local token_reverse_key = "share_token_reverse:" .. token
+    local token_reverse_data, err = red:get(token_reverse_key)
+    if not token_reverse_data or token_reverse_data == ngx.null then
+        redis_conn.close(red)
+        return send_response(ngx.HTTP_BAD_REQUEST, { message = "Token not found or expired" })
+    end
+
+    local decoded_reverse = cjson.decode(token_reverse_data)
+    if not decoded_reverse or not decoded_reverse.userid or not decoded_reverse.path then
+        redis_conn.close(red)
+        return send_response(ngx.HTTP_BAD_REQUEST, { message = "Token not found or unauthorized" })
+    end
+    if decoded_reverse.userid ~= userid then
+        redis_conn.close(red)
+        return send_response(ngx.HTTP_BAD_REQUEST, { message = "Token not found or unauthorized" })
+    end
+
+    local path = ngx.unescape_uri(decoded_reverse.path)
+    local encoded_path = encode_key(path)
+    local share_key = "share_token:" .. userid .. ":" .. encoded_path
+
+    local links_list, err = red:get(share_key)
+    if not links_list or links_list == ngx.null then
+        redis_conn.close(red)
+        return send_response(ngx.HTTP_BAD_REQUEST, { message = "Token not found or expired" })
+    end
+
+    local links = cjson.decode(links_list)
+    if type(links) ~= "table" then
+        redis_conn.close(red)
+        return send_response(ngx.HTTP_INTERNAL_SERVER_ERROR, { message = "Failed to decode links list" })
+    end
+
+    local found = nil
+    for _, link in ipairs(links) do
+        if link.token == token then
+            found = link
+            break
+        end
+    end
+    if not found then
+        redis_conn.close(red)
+        return send_response(ngx.HTTP_BAD_REQUEST, { message = "Token not found or expired" })
+    end
+
+    local exp_seconds = json_data.exp * 60
+    local expires_at = ngx.time() + exp_seconds
+    found.exp_seconds = exp_seconds
+    found.expires_at = expires_at
+
+    local ok, set_err = red:setex(share_key, max_remaining(links), cjson.encode(links))
+    if not ok then
+        redis_conn.close(red)
+        return send_response(ngx.HTTP_INTERNAL_SERVER_ERROR, { message = "Failed to store token: " .. (set_err or "unknown error") })
+    end
+
+    ok, set_err = red:expire(token_reverse_key, exp_seconds)
+    if not ok then
+        redis_conn.close(red)
+        return send_response(ngx.HTTP_INTERNAL_SERVER_ERROR, { message = "Failed to update reverse mapping: " .. (set_err or "unknown error") })
+    end
+
+    redis_conn.close(red)
+
+    send_response(ngx.HTTP_OK, { message = "Expiration updated", expires_at = expires_at })
 end
 
 local function checkShareToken(token)
