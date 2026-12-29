@@ -41,6 +41,21 @@ test.describe('Share links UI', () => {
     await expect(modal).not.toBeVisible();
   });
 
+  test('share modal stays open when clicking outside it', async ({ page }) => {
+    await fb.gotoBucket('download', 'documents/');
+    await fb.openThreeDotMenu('notes.txt');
+
+    const activeMenu = page.locator('.file-three-dot-menu.active .file-three-dot-dropdown');
+    await activeMenu.locator('.dropdown-item:has-text("Share")').click();
+    const modal = fb.getModal('shareModal');
+    await expect(modal).toBeVisible();
+
+    // Click the overlay, outside the dialog box
+    await modal.click({ position: { x: 5, y: 5 } });
+    await page.waitForTimeout(300);
+    await expect(modal).toBeVisible();
+  });
+
   test('share modal can change an existing link expiration', async ({ page, request }) => {
     // Create the link as the default guest user (AUTH_REQUIRED=false), the
     // same identity the page sends.
@@ -63,10 +78,10 @@ test.describe('Share links UI', () => {
       await expect(row).toBeVisible();
       const beforeText = await row.locator('.share-expires-text').innerText();
 
-      // Open the inline editor and fill in 2 days
+      // Open the inline editor and fill in 2 days. The default unit is days.
       await row.locator('.share-editBtn').click();
+      await expect(row.locator('.share-edit-unit')).toHaveValue('days');
       await row.locator('.share-edit-value').fill('2');
-      await row.locator('.share-edit-unit').selectOption('days');
 
       const [putReq] = await Promise.all([
         page.waitForRequest(

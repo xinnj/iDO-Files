@@ -21,17 +21,6 @@ openModal = function(modalId) {
     }
 };
 
-// Close modal when clicking overlay
-document.addEventListener('click', function(e) {
-    if (e.target.classList.contains('modal-overlay')) {
-        if (e.target.id === 'overwriteModal') {
-            dismissOverwrite();
-        } else {
-            closeModal(e.target.id);
-        }
-    }
-});
-
 // ==================== OVERWRITE CONFIRMATION ====================
 // The only prompt in the file browser that has to hand a *decision* back to its
 // caller rather than just report something, so it resolves a promise instead of
@@ -589,7 +578,7 @@ loadShareLinks = function(fullFilePath) {
                             <input type="number" class="share-edit-value" min="1" style="flex: 1; padding: 4px 8px;" aria-label="New expiration time">
                             <select class="share-edit-unit" style="width: 100px; padding: 4px 8px;" aria-label="Expiration unit">
                                 <option value="minutes">Minutes</option>
-                                <option value="days">Days</option>
+                                <option value="days" selected>Days</option>
                             </select>
                             <button class="share-saveBtn" style="padding: 5px 10px; font-size: 12px; cursor: pointer; background: #2196F3; color: white; border: none; border-radius: 4px;">Save</button>
                             <button class="share-cancelEditBtn" style="padding: 5px 10px; font-size: 12px; cursor: pointer; background: #9E9E9E; color: white; border: none; border-radius: 4px;">Cancel</button>
@@ -603,17 +592,12 @@ loadShareLinks = function(fullFilePath) {
                 const editValueInput = linkElement.querySelector('.share-edit-value');
                 const editUnitSelect = linkElement.querySelector('.share-edit-unit');
 
-                // Pre-fill with the remaining time, rounded up to whole minutes.
-                // This is what the user is about to override, and it makes an
-                // accidental large change visible before saving.
+                // Pre-fill with the remaining time in days (rounded up). This is
+                // what the user is about to override, and it makes an accidental
+                // large change visible before saving.
                 const remainingMinutes = Math.max(1, Math.ceil((link.expires_at * 1000 - Date.now()) / 60000));
-                if (remainingMinutes % 1440 === 0) {
-                    editValueInput.value = remainingMinutes / 1440;
-                    editUnitSelect.value = 'days';
-                } else {
-                    editValueInput.value = remainingMinutes;
-                    editUnitSelect.value = 'minutes';
-                }
+                editValueInput.value = Math.max(1, Math.ceil(remainingMinutes / 1440));
+                editUnitSelect.value = 'days';
 
                 // Add edit button event listener
                 const editBtn = linkElement.querySelector('.share-editBtn');

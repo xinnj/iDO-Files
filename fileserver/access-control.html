@@ -718,7 +718,7 @@
 <!-- data-bs-focus="false": Bootstrap's focus trap fights any attempt to move
      focus out before hiding, which is what stops it setting aria-hidden on a
      modal that still contains focus. The page manages focus instead. -->
-<div class="modal fade" id="ruleModal" tabindex="-1" data-bs-focus="false" aria-hidden="true">
+<div class="modal fade" id="ruleModal" tabindex="-1" data-bs-focus="false" data-bs-backdrop="static" aria-hidden="true">
     <div class="modal-dialog modal-dialog-centered">
         <div class="modal-content">
             <div class="modal-header">
@@ -749,7 +749,7 @@
 </div>
 
 <!-- add role -->
-<div class="modal fade" id="addRoleModal" tabindex="-1" data-bs-focus="false" aria-hidden="true">
+<div class="modal fade" id="addRoleModal" tabindex="-1" data-bs-focus="false" data-bs-backdrop="static" aria-hidden="true">
     <div class="modal-dialog modal-dialog-centered modal-sm">
         <div class="modal-content">
             <div class="modal-header">
@@ -775,7 +775,7 @@
 </div>
 
 <!-- version conflict -->
-<div class="modal fade" id="conflictModal" tabindex="-1" aria-hidden="true">
+<div class="modal fade" id="conflictModal" tabindex="-1" data-bs-backdrop="static" aria-hidden="true">
     <div class="modal-dialog modal-dialog-centered modal-sm">
         <div class="modal-content">
             <div class="modal-header">
